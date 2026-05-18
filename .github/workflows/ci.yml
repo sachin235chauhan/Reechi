@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (NestJS)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install (workspace root)
+        run: pnpm install --frozen-lockfile=false
+        working-directory: .
+      - run: pnpm build
+      - run: pnpm test
+
+  contracts:
+    name: Contracts (OpenAPI + TS)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/contracts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile=false
+        working-directory: .
+      - run: pnpm build
+      - run: pnpm validate
+
+  mobile-android:
+    name: Mobile (Android)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      # Skeleton-only: full assemble waits for Gradle wrapper + Android SDK
+      # in self-hosted runner. CI gate just validates settings + version catalog.
+      - name: Validate Gradle settings
+        run: |
+          test -f settings.gradle.kts
+          test -f gradle/libs.versions.toml
+          echo "Gradle skeleton OK"

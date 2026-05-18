@@ -1,0 +1,19 @@
+{
+  "name": "@reechi/contracts",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Single source of truth for Reechi API + WS protocol. Generates Kotlin & TS clients.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "echo \"contracts lint: noop\"",
+    "test": "echo \"contracts test: noop\"",
+    "validate": "echo \"TODO: redocly lint openapi.yaml\"",
+    "gen:ts": "echo \"TODO: openapi-typescript openapi.yaml -o src/generated/api.ts\"",
+    "gen:kotlin": "echo \"TODO: openapi-generator-cli generate -i openapi.yaml -g kotlin -o ../../tools/codegen/out/kotlin\""
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4"
+  }
+}
