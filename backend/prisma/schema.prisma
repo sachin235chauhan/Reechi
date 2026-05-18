@@ -1,0 +1,552 @@
+// Reechi - Prisma schema
+// This file mirrors the SQL migration in prisma/migrations/0001_init/migration.sql.
+// Source of truth for schema changes is the SQL migration; regenerate this file
+// with `prisma db pull` after modifying SQL, or keep in sync manually.
+//
+// Postgres-specific features used (kept as raw SQL in the migration):
+//   - citext, pg_trgm, pgcrypto extensions
+//   - Table partitioning (messages, coin_ledger, game_events)
+//   - Plpgsql function: wallet_apply()
+//   - GIN trigram indexes
+//
+// Prisma cannot model partitioned tables natively; we expose them as regular
+// models and let migrations handle PARTITION BY RANGE.
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pgcrypto, citext, pg_trgm]
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Auth & user
+// ─────────────────────────────────────────────────────────────────────────────
+
+model User {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  firebaseUid  String    @unique @map("firebase_uid")
+  username     String    @unique @db.Citext
+  phoneE164    String?   @unique @map("phone_e164")
+  email        String?   @unique @db.Citext
+  displayName  String    @map("display_name")
+  avatarUrl    String?   @map("avatar_url")
+  bio          String?
+  gender       String?
+  dob          DateTime? @db.Date
+  language     String    @default("en")
+  countryCode  String    @default("IN") @map("country_code") @db.Char(2)
+  status       String    @default("active")
+  isVerified   Boolean   @default(false) @map("is_verified")
+  isCreator    Boolean   @default(false) @map("is_creator")
+  lastSeenAt   DateTime? @map("last_seen_at") @db.Timestamptz
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime  @default(now()) @map("updated_at") @db.Timestamptz
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz
+
+  sessions       UserSession[]
+  interests      UserInterest[]
+  follows        Follow[]        @relation("Follower")
+  followers      Follow[]        @relation("Followee")
+  blocksMade     Block[]         @relation("Blocker")
+  blocksReceived Block[]         @relation("Blocked")
+  ownedRooms     Room[]          @relation("RoomOwner")
+  roomMembers    RoomMember[]
+  wallet         Wallet?
+  xp             UserXp?
+  streak         DailyStreak?
+
+  @@index([createdAt])
+  @@map("users")
+}
+
+model UserSession {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  deviceId     String   @map("device_id")
+  deviceModel  String?  @map("device_model")
+  os           String?
+  appVersion   String?  @map("app_version")
+  fcmToken     String?  @map("fcm_token")
+  refreshHash  String   @map("refresh_hash")
+  ip           String?  @db.Inet
+  lastActiveAt DateTime @default(now()) @map("last_active_at") @db.Timestamptz
+  expiresAt    DateTime @map("expires_at") @db.Timestamptz
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceId])
+  @@map("user_sessions")
+}
+
+model Interest {
+  id       Int            @id @default(autoincrement()) @db.SmallInt
+  slug     String         @unique
+  labelEn  String         @map("label_en")
+  labelHi  String?        @map("label_hi")
+  users    UserInterest[]
+
+  @@map("interests")
+}
+
+model UserInterest {
+  userId     String   @map("user_id") @db.Uuid
+  interestId Int      @map("interest_id") @db.SmallInt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  interest Interest @relation(fields: [interestId], references: [id])
+
+  @@id([userId, interestId])
+  @@map("user_interests")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Social graph
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Follow {
+  followerId String   @map("follower_id") @db.Uuid
+  followeeId String   @map("followee_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  follower User @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  followee User @relation("Followee", fields: [followeeId], references: [id], onDelete: Cascade)
+
+  @@id([followerId, followeeId])
+  @@index([followeeId])
+  @@map("follows")
+}
+
+model Friendship {
+  userAId     String   @map("user_a_id") @db.Uuid
+  userBId     String   @map("user_b_id") @db.Uuid
+  status      String   // pending | accepted | blocked
+  requestedBy String   @map("requested_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz
+
+  @@id([userAId, userBId])
+  @@map("friendships")
+}
+
+model Block {
+  blockerId String   @map("blocker_id") @db.Uuid
+  blockedId String   @map("blocked_id") @db.Uuid
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  blocker User @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked User @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@id([blockerId, blockedId])
+  @@map("blocks")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Voice rooms
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Room {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId      String    @map("owner_id") @db.Uuid
+  title        String
+  topic        String?
+  coverUrl     String?   @map("cover_url")
+  language     String    @default("en")
+  visibility   String    // public | private | followers_only
+  passwordHash String?   @map("password_hash")
+  category     String    // chat | game | music | dating | study
+  maxSeats     Int       @default(8) @map("max_seats") @db.SmallInt
+  isLive       Boolean   @default(false) @map("is_live")
+  agoraChannel String?   @unique @map("agora_channel")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  closedAt     DateTime? @map("closed_at") @db.Timestamptz
+
+  owner   User         @relation("RoomOwner", fields: [ownerId], references: [id])
+  members RoomMember[]
+  seats   MicSeat[]
+  bans    RoomBan[]
+  games   Game[]
+
+  @@index([language, category])
+  @@map("rooms")
+}
+
+model RoomMember {
+  roomId   String   @map("room_id") @db.Uuid
+  userId   String   @map("user_id") @db.Uuid
+  role     String   // host | co_host | speaker | audience
+  joinedAt DateTime @default(now()) @map("joined_at") @db.Timestamptz
+
+  room Room @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, userId])
+  @@index([userId])
+  @@map("room_members")
+}
+
+model MicSeat {
+  roomId   String    @map("room_id") @db.Uuid
+  seatNo   Int       @map("seat_no") @db.SmallInt
+  userId   String?   @map("user_id") @db.Uuid
+  isMuted  Boolean   @default(false) @map("is_muted")
+  isLocked Boolean   @default(false) @map("is_locked")
+  takenAt  DateTime? @map("taken_at") @db.Timestamptz
+
+  room Room @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, seatNo])
+  @@map("mic_seats")
+}
+
+model RoomBan {
+  roomId    String    @map("room_id") @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  bannedBy  String    @map("banned_by") @db.Uuid
+  reason    String?
+  expiresAt DateTime? @map("expires_at") @db.Timestamptz
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  room Room @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, userId])
+  @@map("room_bans")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Chat
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Partitioned monthly by created_at. Append-only.
+model Message {
+  id          String   @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roomId      String?  @map("room_id") @db.Uuid
+  dmThreadId  String?  @map("dm_thread_id") @db.Uuid
+  senderId    String   @map("sender_id") @db.Uuid
+  type        String   // text | emoji | gift | system | game
+  body        String?
+  payload     Json?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@id([id, createdAt])
+  @@index([roomId, createdAt(sort: Desc)])
+  @@index([dmThreadId, createdAt(sort: Desc)])
+  @@map("messages")
+}
+
+model DmThread {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userAId   String    @map("user_a_id") @db.Uuid
+  userBId   String    @map("user_b_id") @db.Uuid
+  lastMsgAt DateTime? @map("last_msg_at") @db.Timestamptz
+
+  @@unique([userAId, userBId])
+  @@map("dm_threads")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Games
+// ─────────────────────────────────────────────────────────────────────────────
+
+model GameCatalog {
+  code        String  @id
+  nameEn      String  @map("name_en")
+  nameHi      String? @map("name_hi")
+  minPlayers  Int     @map("min_players") @db.SmallInt
+  maxPlayers  Int     @map("max_players") @db.SmallInt
+  entryCoins  Int     @default(0) @map("entry_coins")
+  isEnabled   Boolean @default(true) @map("is_enabled")
+  rulesMd     String? @map("rules_md")
+
+  games Game[]
+
+  @@map("games_catalog")
+}
+
+model Game {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  gameCode  String    @map("game_code")
+  roomId    String?   @map("room_id") @db.Uuid
+  state     String    // waiting | running | finished | aborted
+  seed      String
+  startedAt DateTime? @map("started_at") @db.Timestamptz
+  endedAt   DateTime? @map("ended_at") @db.Timestamptz
+  winnerId  String?   @map("winner_id") @db.Uuid
+  payload   Json      @default("{}")
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  catalog GameCatalog  @relation(fields: [gameCode], references: [code])
+  room    Room?        @relation(fields: [roomId], references: [id])
+  players GamePlayer[]
+
+  @@index([roomId, createdAt(sort: Desc)])
+  @@map("games")
+}
+
+model GamePlayer {
+  gameId     String @map("game_id") @db.Uuid
+  userId     String @map("user_id") @db.Uuid
+  position   Int    @db.SmallInt
+  score      Int    @default(0)
+  result     String?
+  coinsDelta Int    @default(0) @map("coins_delta")
+  xpDelta    Int    @default(0) @map("xp_delta")
+
+  game Game @relation(fields: [gameId], references: [id], onDelete: Cascade)
+
+  @@id([gameId, userId])
+  @@map("game_players")
+}
+
+/// Partitioned monthly by server_ts. Append-only.
+model GameEvent {
+  id        BigInt   @default(autoincrement())
+  gameId    String   @map("game_id") @db.Uuid
+  seq       Int
+  actorId   String?  @map("actor_id") @db.Uuid
+  type      String
+  payload   Json
+  serverTs  DateTime @default(now()) @map("server_ts") @db.Timestamptz
+
+  @@id([id, serverTs])
+  @@unique([gameId, seq])
+  @@map("game_events")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Economy
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Wallet {
+  userId               String   @id @map("user_id") @db.Uuid
+  coinsBalance         BigInt   @default(0) @map("coins_balance")
+  diamondsBalance      BigInt   @default(0) @map("diamonds_balance")
+  totalRechargedPaise  BigInt   @default(0) @map("total_recharged_paise")
+  totalWithdrawnPaise  BigInt   @default(0) @map("total_withdrawn_paise")
+  updatedAt            DateTime @default(now()) @map("updated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("wallets")
+}
+
+/// Partitioned monthly by created_at. Append-only.
+model CoinLedger {
+  id                      BigInt   @default(autoincrement())
+  userId                  String   @map("user_id") @db.Uuid
+  deltaCoins              BigInt   @map("delta_coins")
+  deltaDiamonds           BigInt   @default(0) @map("delta_diamonds")
+  reason                  String
+  refType                 String?  @map("ref_type")
+  refId                   String?  @map("ref_id") @db.Uuid
+  balanceAfterCoins       BigInt   @map("balance_after_coins")
+  balanceAfterDiamonds    BigInt   @map("balance_after_diamonds")
+  createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@id([id, createdAt])
+  @@map("coin_ledger")
+}
+
+/// Global idempotency keys for wallet_apply().
+/// Non-partitioned so PRIMARY KEY (key) is enforceable.
+model WalletIdem {
+  key            String   @id
+  ledgerId       BigInt   @map("ledger_id")
+  ledgerCreated  DateTime @map("ledger_created") @db.Timestamptz
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("wallet_idem")
+}
+
+model GiftCatalog {
+  id           String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code         String  @unique
+  name         String
+  costCoins    Int     @map("cost_coins")
+  diamondValue Int     @map("diamond_value")
+  lottieUrl    String  @map("lottie_url")
+  thumbUrl     String  @map("thumb_url")
+  rarity       String  // common | rare | epic | legendary
+  isEnabled    Boolean @default(true) @map("is_enabled")
+
+  transactions GiftTransaction[]
+
+  @@map("gifts_catalog")
+}
+
+model GiftTransaction {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  giftId        String   @map("gift_id") @db.Uuid
+  senderId      String   @map("sender_id") @db.Uuid
+  receiverId    String   @map("receiver_id") @db.Uuid
+  roomId        String?  @map("room_id") @db.Uuid
+  qty           Int
+  totalCoins    BigInt   @map("total_coins")
+  totalDiamonds BigInt   @map("total_diamonds")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  gift GiftCatalog @relation(fields: [giftId], references: [id])
+
+  @@index([receiverId, createdAt(sort: Desc)])
+  @@map("gift_transactions")
+}
+
+model Payment {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  provider          String   @default("razorpay")
+  providerOrderId   String   @unique @map("provider_order_id")
+  providerPaymentId String?  @unique @map("provider_payment_id")
+  amountPaise       BigInt   @map("amount_paise")
+  currency          String   @default("INR") @db.Char(3)
+  coinsCredited     Int      @map("coins_credited")
+  status            String   // created | authorized | captured | failed | refunded
+  rawWebhook        Json?    @map("raw_webhook")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime @default(now()) @map("updated_at") @db.Timestamptz
+
+  @@map("payments")
+}
+
+model Payout {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String   @map("user_id") @db.Uuid
+  amountPaise     BigInt   @map("amount_paise")
+  diamondsBurned  BigInt   @map("diamonds_burned")
+  upiVpa          String?  @map("upi_vpa")
+  status          String   // pending | processing | paid | rejected
+  providerRef     String?  @map("provider_ref")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime @default(now()) @map("updated_at") @db.Timestamptz
+
+  @@map("payouts")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// XP & rewards
+// ─────────────────────────────────────────────────────────────────────────────
+
+model XpLevel {
+  level Int  @id @db.SmallInt
+  xpMin Int  @map("xp_min")
+  perks Json @default("{}")
+
+  @@map("xp_levels")
+}
+
+model UserXp {
+  userId    String   @id @map("user_id") @db.Uuid
+  totalXp   Int      @default(0) @map("total_xp")
+  level     Int      @default(1) @db.SmallInt
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_xp")
+}
+
+model DailyStreak {
+  userId         String    @id @map("user_id") @db.Uuid
+  currentStreak  Int       @default(0) @map("current_streak") @db.SmallInt
+  bestStreak     Int       @default(0) @map("best_streak") @db.SmallInt
+  lastClaimedOn  DateTime? @map("last_claimed_on") @db.Date
+  updatedAt      DateTime  @default(now()) @map("updated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("daily_streaks")
+}
+
+model DailyRewardConfig {
+  dayNo        Int   @id @map("day_no") @db.SmallInt
+  coins        Int
+  bonusPayload Json? @map("bonus_payload")
+
+  @@map("daily_rewards_config")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Moderation
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Report {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reporterId      String   @map("reporter_id") @db.Uuid
+  targetUserId    String?  @map("target_user_id") @db.Uuid
+  targetRoomId    String?  @map("target_room_id") @db.Uuid
+  targetMessageId String?  @map("target_message_id") @db.Uuid
+  category        String
+  description     String?
+  evidenceUrl     String?  @map("evidence_url")
+  status          String   @default("open")
+  resolvedBy      String?  @map("resolved_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("reports")
+}
+
+model ModerationAction {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  targetUserId    String   @map("target_user_id") @db.Uuid
+  action          String   // mute | kick | suspend | ban | warn
+  scope           String   // global | room
+  scopeRefId      String?  @map("scope_ref_id") @db.Uuid
+  durationSeconds Int?     @map("duration_seconds")
+  reason          String
+  performedBy     String?  @map("performed_by") @db.Uuid
+  aiConfidence    Decimal? @map("ai_confidence") @db.Decimal(4, 3)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("moderation_actions")
+}
+
+model OtpAttempt {
+  id        BigInt   @id @default(autoincrement())
+  phoneE164 String   @map("phone_e164")
+  ip        String?  @db.Inet
+  success   Boolean
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([phoneE164, createdAt(sort: Desc)])
+  @@map("otp_attempts")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Notifications & admin
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Notification {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  type      String
+  title     String
+  body      String?
+  payload   Json?
+  readAt    DateTime? @map("read_at") @db.Timestamptz
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model Admin {
+  userId    String   @id @map("user_id") @db.Uuid
+  role      String   // superadmin | moderator | support | finance
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("admins")
+}
+
+model FeatureFlag {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz
+
+  @@map("feature_flags")
+}
