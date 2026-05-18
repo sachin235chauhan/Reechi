@@ -1,0 +1,342 @@
+openapi: 3.1.0
+info:
+  title: Reechi API
+  version: 0.1.0
+  description: |
+    Reechi backend REST surface. WebSocket protocol is defined separately
+    in `src/ws-protocol.ts` (see `WS_PROTOCOL_VERSION`).
+
+    Conventions:
+      - All authenticated routes require `Authorization: Bearer <jwt>`.
+      - Errors follow RFC 7807 (`application/problem+json`).
+      - Idempotency keys via `Idempotency-Key` header on POSTs that mutate money.
+
+servers:
+  - url: https://api.reechi.app/api/v1
+    description: Production
+  - url: http://localhost:3000/api/v1
+    description: Local dev
+
+tags:
+  - name: auth
+  - name: users
+  - name: rooms
+  - name: gifts
+  - name: wallet
+  - name: games
+
+paths:
+  /auth/firebase-exchange:
+    post:
+      tags: [auth]
+      summary: Exchange a Firebase ID token for a Reechi JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [firebaseIdToken]
+              properties:
+                firebaseIdToken: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+
+  /me:
+    get:
+      tags: [users]
+      summary: Get the authenticated user's profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+
+    patch:
+      tags: [users]
+      summary: Update profile (display name, language, avatar, interests)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+
+  /rooms:
+    get:
+      tags: [rooms]
+      summary: Discover live rooms (paginated, optionally filtered)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: language, schema: { type: string } }
+        - { in: query, name: category, schema: { type: string } }
+        - { in: query, name: cursor,   schema: { type: string } }
+        - { in: query, name: limit,    schema: { type: integer, default: 20, maximum: 50 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomFeed'
+
+    post:
+      tags: [rooms]
+      summary: Create a new room (returns Agora token)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRoomRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomCreated'
+
+  /rooms/{roomId}/join:
+    post:
+      tags: [rooms]
+      summary: Join a room (returns Agora token)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: roomId, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomJoined'
+
+  /gifts/catalog:
+    get:
+      tags: [gifts]
+      summary: List active gifts
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Gift' }
+
+  /gifts/send:
+    post:
+      tags: [gifts]
+      summary: Send a gift inside a room
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: header, name: Idempotency-Key, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendGiftRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendGiftResult'
+        '402':
+          description: Insufficient coins
+
+  /wallet/balance:
+    get:
+      tags: [wallet]
+      summary: Current wallet balance
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletBalance'
+
+  /wallet/coin-packs:
+    get:
+      tags: [wallet]
+      summary: List active coin packs (Razorpay)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CoinPack' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    AuthSession:
+      type: object
+      required: [jwt, refreshToken, expiresAt, user]
+      properties:
+        jwt: { type: string }
+        refreshToken: { type: string }
+        expiresAt: { type: integer, format: int64 }
+        user: { $ref: '#/components/schemas/User' }
+
+    User:
+      type: object
+      required: [id, username, displayName, level, xp]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        displayName: { type: string }
+        avatarUrl: { type: string, nullable: true }
+        bio: { type: string, nullable: true }
+        language: { type: string, example: hi }
+        region: { type: string, nullable: true }
+        gender:
+          type: string
+          enum: [MALE, FEMALE, OTHER, PREFER_NOT_TO_SAY]
+          nullable: true
+        level: { type: integer }
+        xp: { type: integer }
+        isVerified: { type: boolean, default: false }
+
+    UpdateProfileRequest:
+      type: object
+      properties:
+        displayName: { type: string, maxLength: 40 }
+        bio: { type: string, maxLength: 160 }
+        avatarUrl: { type: string }
+        language: { type: string }
+        interests:
+          type: array
+          items: { type: string }
+          maxItems: 10
+
+    Room:
+      type: object
+      required: [id, hostId, title, type, category, language, maxSeats, isLive]
+      properties:
+        id: { type: string, format: uuid }
+        hostId: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string, nullable: true }
+        coverUrl: { type: string, nullable: true }
+        type: { type: string, enum: [PUBLIC, PRIVATE, PAID] }
+        category: { type: string }
+        language: { type: string }
+        maxSeats: { type: integer }
+        memberCount: { type: integer, default: 0 }
+        isLive: { type: boolean }
+
+    RoomFeed:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Room' }
+        nextCursor: { type: string, nullable: true }
+
+    CreateRoomRequest:
+      type: object
+      required: [title, category, language, maxSeats]
+      properties:
+        title: { type: string, maxLength: 80 }
+        description: { type: string, maxLength: 300 }
+        category: { type: string }
+        language: { type: string }
+        type: { type: string, enum: [PUBLIC, PRIVATE], default: PUBLIC }
+        maxSeats: { type: integer, minimum: 2, maximum: 12, default: 8 }
+        passcode: { type: string, nullable: true }
+
+    RoomCreated:
+      type: object
+      required: [room, agoraToken, agoraChannel]
+      properties:
+        room: { $ref: '#/components/schemas/Room' }
+        agoraToken: { type: string }
+        agoraChannel: { type: string }
+        expiresAt: { type: integer, format: int64 }
+
+    RoomJoined:
+      type: object
+      required: [room, agoraToken, agoraChannel]
+      properties:
+        room: { $ref: '#/components/schemas/Room' }
+        agoraToken: { type: string }
+        agoraChannel: { type: string }
+        expiresAt: { type: integer, format: int64 }
+
+    Gift:
+      type: object
+      required: [id, name, priceCoins, diamondPayout, assetUrl, rarity]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        priceCoins: { type: integer }
+        diamondPayout: { type: integer }
+        assetUrl: { type: string }
+        rarity: { type: string, enum: [COMMON, RARE, EPIC, LEGENDARY] }
+        category: { type: string, nullable: true }
+
+    SendGiftRequest:
+      type: object
+      required: [roomId, receiverId, giftId, qty]
+      properties:
+        roomId: { type: string, format: uuid }
+        receiverId: { type: string, format: uuid }
+        giftId: { type: string }
+        qty: { type: integer, minimum: 1, maximum: 99 }
+
+    SendGiftResult:
+      type: object
+      required: [txnId, newCoinBalance, comboCount]
+      properties:
+        txnId: { type: string, format: uuid }
+        newCoinBalance: { type: integer, format: int64 }
+        comboCount: { type: integer }
+
+    WalletBalance:
+      type: object
+      required: [coins, diamonds]
+      properties:
+        coins: { type: integer, format: int64 }
+        diamonds: { type: integer, format: int64 }
+
+    CoinPack:
+      type: object
+      required: [id, coins, priceInr]
+      properties:
+        id: { type: string }
+        coins: { type: integer }
+        bonusCoins: { type: integer, default: 0 }
+        priceInr: { type: integer, description: 'Price in paise (₹1 = 100)' }
