@@ -1,0 +1,18 @@
+{
+  "name": "reechi-backend",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Reechi backend - NestJS API + Socket.IO realtime",
+  "scripts": {
+    "prisma:generate": "prisma generate",
+    "prisma:migrate:dev": "prisma migrate dev",
+    "prisma:migrate:deploy": "prisma migrate deploy",
+    "prisma:seed": "psql \"$DATABASE_URL\" -f prisma/seed.sql"
+  },
+  "dependencies": {
+    "@prisma/client": "^5.22.0"
+  },
+  "devDependencies": {
+    "prisma": "^5.22.0"
+  }
+}

@@ -1,0 +1,35 @@
+# Gradle
+.gradle/
+build/
+**/build/
+local.properties
+gradle-app.setting
+.gradletasknamecache
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.fleet/
+captures/
+
+# Kotlin
+*.kotlin_module
+.kotlin/
+
+# Xcode (iOS)
+xcuserdata/
+*.xcuserstate
+DerivedData/
+**/iosApp/Pods/
+**/iosApp/Podfile.lock
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+secrets.properties
+google-services.json
+GoogleService-Info.plist
