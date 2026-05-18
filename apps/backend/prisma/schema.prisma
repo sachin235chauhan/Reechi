@@ -1,0 +1,93 @@
+// Reechi Prisma schema (Phase 5A subset — full schema in docs/db-schema.md).
+// Only models needed for the voice-room slice are materialized here. The rest
+// arrive as additive migrations in 5B/5C.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Identity ────────────────────────────────────────────────
+
+model User {
+  id            String   @id @default(uuid()) @db.Uuid
+  firebaseUid   String   @unique @map("firebase_uid")
+  phone         String?  @unique
+  username      String   @unique
+  displayName   String   @map("display_name")
+  avatarUrl     String?  @map("avatar_url")
+  language      String   @default("hi")
+  region        String?
+  level         Int      @default(1)
+  xp            Int      @default(0)
+  isVerified    Boolean  @default(false) @map("is_verified")
+  isBanned      Boolean  @default(false) @map("is_banned")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  hostedRooms   Room[]       @relation("RoomHost")
+  memberships   RoomMember[]
+
+  @@map("users")
+}
+
+// ─── Rooms ───────────────────────────────────────────────────
+
+model Room {
+  id           String     @id @default(uuid()) @db.Uuid
+  hostId       String     @map("host_id") @db.Uuid
+  title        String     @db.VarChar(80)
+  description  String?    @db.VarChar(300)
+  coverUrl     String?    @map("cover_url")
+  type         RoomType   @default(PUBLIC)
+  category     String
+  language     String     @default("hi")
+  maxSeats     Int        @default(8) @map("max_seats")
+  passcodeHash String?    @map("passcode_hash")
+  agoraChannel String     @unique @map("agora_channel")
+  isLive       Boolean    @default(false) @map("is_live")
+  startedAt    DateTime?  @map("started_at")
+  endedAt      DateTime?  @map("ended_at")
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  host         User         @relation("RoomHost", fields: [hostId], references: [id])
+  members      RoomMember[]
+
+  @@index([isLive, category, language])
+  @@index([hostId])
+  @@map("rooms")
+}
+
+enum RoomType {
+  PUBLIC
+  PRIVATE
+  PAID
+}
+
+model RoomMember {
+  roomId    String     @map("room_id") @db.Uuid
+  userId    String     @map("user_id") @db.Uuid
+  role      RoomRole   @default(AUDIENCE)
+  seatIndex Int?       @map("seat_index")
+  isMuted   Boolean    @default(false) @map("is_muted")
+  joinedAt  DateTime   @default(now()) @map("joined_at")
+  leftAt    DateTime?  @map("left_at")
+
+  room      Room       @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([roomId, userId])
+  @@index([userId, leftAt])
+  @@map("room_members")
+}
+
+enum RoomRole {
+  HOST
+  CO_HOST
+  SPEAKER
+  AUDIENCE
+}

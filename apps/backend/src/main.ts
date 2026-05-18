@@ -1,5 +1,6 @@
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { WsAdapter } from '@nestjs/platform-ws';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 
@@ -9,6 +10,9 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule, {
     logger: ['error', 'warn', 'log'],
   });
+
+  // Plain WS (not Socket.IO). Path is /ws.
+  app.useWebSocketAdapter(new WsAdapter(app));
 
   app.use(helmet());
   app.enableCors({
@@ -24,7 +28,6 @@ async function bootstrap(): Promise<void> {
     }),
   );
 
-  // OpenAPI -> /docs (only enabled outside production)
   if (process.env.NODE_ENV !== 'production') {
     const config = new DocumentBuilder()
       .setTitle('Reechi API')

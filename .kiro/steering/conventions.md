@@ -8,7 +8,7 @@ inclusion: always
 
 - **Backend:** NestJS + Prisma + Postgres + Redis. Firebase only for Auth + FCM.
 - **Realtime voice:** Agora SDK for MVP. LiveKit migration is a post-scale choice; keep voice behind a `VoiceEngine` interface.
-- **Realtime data:** Socket.IO with Redis pub/sub adapter. Not Firebase RTDB.
+- **Realtime data:** Plain WebSocket (`@nestjs/platform-ws` on server, Ktor WebSockets on KMP client) + Redis pub/sub for cross-pod fan-out. Not Socket.IO (no first-class KMP client). Not Firebase RTDB.
 - **Mobile architecture:** MVIKotlin (state) + Decompose (navigation). Not ViewModel + Voyager.
 - **Languages at launch:** English, Hindi, Hinglish (3). Other 9 ship in v1.1.
 - **Currencies:** Coins (purchased, spent on gifts) and Diamonds (earned by hosts, withdrawable). Two-currency model.
