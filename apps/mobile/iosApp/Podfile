@@ -1,0 +1,7 @@
+target 'iosApp' do
+  use_frameworks!
+  platform :ios, '14.0'
+  pod 'ComposeApp', :path => '../composeApp'
+  # Add Agora when wiring voice in Phase 5
+  # pod 'AgoraRtcEngine_iOS', '~> 4.4'
+end
