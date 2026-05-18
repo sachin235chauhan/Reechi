@@ -32,20 +32,32 @@ the database design.
 Reechi/
 ├── README.md
 ├── docs/
-│   ├── architecture.md
-│   └── data-model.md
-└── backend/
-    ├── package.json
-    ├── .env.example
-    └── prisma/
-        ├── schema.prisma
-        ├── seed.sql
-        └── migrations/
-            └── 0001_init/migration.sql
+│   ├── architecture.md          # System architecture (backend + clients)
+│   ├── data-model.md            # Tables, indexes, Redis keys, money rules
+│   └── mobile-architecture.md   # Compose Multiplatform module graph + state
+├── backend/
+│   ├── package.json
+│   ├── .env.example
+│   └── prisma/
+│       ├── schema.prisma
+│       ├── seed.sql
+│       └── migrations/
+│           └── 0001_init/migration.sql
+└── apps/
+    └── mobile/                  # Compose Multiplatform (Android + iOS)
+        ├── settings.gradle.kts
+        ├── build.gradle.kts
+        ├── gradle/libs.versions.toml
+        ├── composeApp/          # entrypoint, navigation host, DI master
+        ├── core/                # designsystem, navigation, network, realtime,
+        │                        # voice (interface), persistence, common
+        ├── domain/              # pure-Kotlin entities + repository contracts
+        ├── data/                # repository implementations (Phase 4-5)
+        ├── feature/             # screen modules (onboarding, home, room, ...)
+        └── iosApp/              # SwiftUI host that mounts MainViewController
 ```
 
-The Compose Multiplatform client (`apps/mobile/`) and the React admin
-(`apps/admin/`) will be added in subsequent phases.
+The React admin (`apps/admin/`) is added in Phase 8.
 
 ## Local backend setup (database only, for now)
 
@@ -83,7 +95,7 @@ psql "$DATABASE_URL" -c "SELECT code, name_en FROM games_catalog;"
 
 - [x] Phase 1 - Architecture and stack lock
 - [x] Phase 2 - Database schema and migrations
-- [ ] Phase 3 - Compose Multiplatform UI scaffold (screens, navigation, theme)
+- [x] Phase 3 - Compose Multiplatform UI scaffold (screens, navigation, theme)
 - [ ] Phase 4 - Auth + onboarding (mobile + backend)
 - [ ] Phase 5 - Voice room MVP (rooms, seats, gifts)
 - [ ] Phase 6 - First mini-game (Quiz, server-authoritative)
